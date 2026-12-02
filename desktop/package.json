@@ -1,0 +1,18 @@
+{
+  "name": "gold-signal-copier-desktop",
+  "productName": "Gold Signal Copier",
+  "version": "1.0.1",
+  "private": true,
+  "type": "commonjs",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "package": "electron-forge package",
+    "make": "electron-forge make"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "^8.0.1",
+    "@electron-forge/maker-squirrel": "^8.0.1",
+    "electron": "^40.10.2"
+  }
+}

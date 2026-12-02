@@ -1,0 +1,10 @@
+ALTER TABLE public.signals ADD COLUMN IF NOT EXISTS user_id uuid DEFAULT auth.uid();
+DROP POLICY IF EXISTS "public delete" ON public.signals;
+DROP POLICY IF EXISTS "public insert" ON public.signals;
+DROP POLICY IF EXISTS "public read" ON public.signals;
+REVOKE ALL ON public.signals FROM anon;
+GRANT SELECT, INSERT, DELETE ON public.signals TO authenticated;
+GRANT ALL ON public.signals TO service_role;
+CREATE POLICY "own read" ON public.signals FOR SELECT TO authenticated USING (auth.uid() = user_id);
+CREATE POLICY "own insert" ON public.signals FOR INSERT TO authenticated WITH CHECK (auth.uid() = user_id);
+CREATE POLICY "own delete" ON public.signals FOR DELETE TO authenticated USING (auth.uid() = user_id);
