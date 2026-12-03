@@ -24,8 +24,8 @@ export type CloudState = {
   signals: SavedSignal[];
 };
 
-// The generated types don't know the new tables yet (they're created in Lovable),
-// so this small part is deliberately loosely typed until Lovable regenerates them.
+// The generated Supabase types predate these tables, so this small part is
+// deliberately loosely typed until the types are regenerated.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const db = supabase as unknown as { from: (table: string) => any };
 

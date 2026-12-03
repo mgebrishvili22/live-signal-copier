@@ -121,7 +121,13 @@ function buildServerEnv(paths, port) {
     ELECTRON_RUN_AS_NODE: "1",
   };
 
-  for (const key of ["LOVABLE_API_KEY", "TELEGRAM_API_KEY"]) {
+  for (const key of [
+    "OPENAI_API_KEY",
+    "OPENAI_API_BASE",
+    "TRANSCRIBE_MODEL",
+    "VISION_MODEL",
+    "TELEGRAM_BOT_TOKEN",
+  ]) {
     const value = process.env[key] || userEnv[key] || projectEnv[key];
     if (value) env[key] = value;
   }

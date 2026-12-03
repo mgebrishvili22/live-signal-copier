@@ -45,9 +45,15 @@ const schema = {
   },
 } as const;
 
-/** Key-free local fallback for `vite dev`. Hosted builds still call the Lovable AI gateway. */
+/** Key-free local fallback for `vite dev`. Hosted builds call the OpenAI-compatible API. */
 const OLLAMA_HOST = (process.env["OLLAMA_HOST"] ?? "http://localhost:11434").replace(/\/+$/, "");
 const OLLAMA_MODEL = process.env["OLLAMA_MODEL"] ?? "llava:7b";
+
+/** Any OpenAI-compatible endpoint works: OpenAI, Azure OpenAI, OpenRouter, vLLM, LM Studio. */
+const API_BASE = (process.env["OPENAI_API_BASE"] ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+const API_KEY = process.env["OPENAI_API_KEY"];
+const TRANSCRIBE_MODEL = process.env["TRANSCRIBE_MODEL"] ?? "whisper-1";
+const VISION_MODEL = process.env["VISION_MODEL"] ?? "gpt-4o-mini";
 
 /** Local models omit or mistype optional fields; never let that crash the UI. */
 function normalizeSignal(value: unknown): Analysis["signal"] {
@@ -88,10 +94,10 @@ async function analyzeWithOllama(imageDataUrl: string | null, extraImages: strin
   const match = raw.match(/\{[\s\S]*\}/);
   const parsed = (match ? JSON.parse(match[0]) : {}) as Record<string, unknown>;
   return {
-    is_trading_talk: !!parsed.is_trading_talk,
-    topic: String(parsed.topic ?? ""),
+    is_trading_talk: !!parsed["is_trading_talk"],
+    topic: String(parsed["topic"] ?? ""),
     transcript,
-    signal: normalizeSignal(parsed.signal),
+    signal: normalizeSignal(parsed["signal"]),
   };
 }
 
@@ -121,7 +127,7 @@ async function opencodeApi<T = unknown>(method: string, path: string, body?: unk
   const r = await fetch(`${ep.url}${path}`, {
     method,
     headers: { Authorization: ep.auth, "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(25000),
   });
   if (!r.ok) throw new Error(`OpenCode ${r.status}: ${(await r.text()).slice(0, 200)}`);
@@ -147,13 +153,78 @@ async function analyzeWithOpencode(imageDataUrl: string | null, extraImages: str
     const match = raw.match(/\{[\s\S]*\}/);
     const parsed = (match ? JSON.parse(match[0]) : {}) as Record<string, unknown>;
     return {
-      is_trading_talk: !!parsed.is_trading_talk,
-      topic: String(parsed.topic ?? ""),
+      is_trading_talk: !!parsed["is_trading_talk"],
+      topic: String(parsed["topic"] ?? ""),
       transcript,
-      signal: normalizeSignal(parsed.signal),
+      signal: normalizeSignal(parsed["signal"]),
     };
   }
   throw new Error("OpenCode vision timed out");
+}
+
+/** Speech-to-text through any OpenAI-compatible `/audio/transcriptions` endpoint. */
+async function transcribe(bytes: Uint8Array, audioType: string, prompt: string): Promise<string> {
+  if (!API_KEY) return "";
+  const ext = audioType.includes("mp4") ? "mp4" : "webm";
+  const form = new FormData();
+  form.append("file", new File([new Uint8Array(bytes).buffer], `chunk.${ext}`, { type: audioType || "audio/webm" }));
+  form.append("model", TRANSCRIBE_MODEL);
+  form.append("language", "en");
+  form.append("prompt", prompt);
+  const r = await fetch(`${API_BASE}/audio/transcriptions`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${API_KEY}` },
+    body: form,
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!r.ok) throw new Error(`Transcription [${r.status}]: ${(await r.text()).slice(0, 200)}`);
+  const j = (await r.json()) as { text?: string };
+  return String(j.text ?? "").trim();
+}
+
+/** Vision + JSON-schema structured output through `/chat/completions`. */
+async function analyzeWithApi(
+  imageDataUrl: string | null,
+  extraImages: string[],
+  transcript: string,
+  context: string,
+): Promise<Analysis> {
+  if (!API_KEY) throw new Error("OPENAI_API_KEY is not set");
+  const userContent: Array<Record<string, unknown>> = [
+    {
+      type: "text",
+      text: `Previous context:\n${context || "(none)"}\n\nCURRENT segment transcript:\n${transcript || "(no speech)"}\n\nExtra images are zoomed crops of the open-positions list and chart. Read S/L and T/P columns. Never invent numbers.`,
+    },
+  ];
+  for (const url of [imageDataUrl, ...extraImages].filter(Boolean) as string[]) {
+    userContent.push({ type: "image_url", image_url: { url, detail: "high" } });
+  }
+
+  const r = await fetch(`${API_BASE}/chat/completions`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: VISION_MODEL,
+      messages: [
+        { role: "system", content: SYSTEM },
+        { role: "user", content: userContent },
+      ],
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: "analysis", strict: true, schema },
+      },
+    }),
+    signal: AbortSignal.timeout(90_000),
+  });
+  if (!r.ok) throw new Error(`Vision [${r.status}]: ${(await r.text()).slice(0, 200)}`);
+  const j = (await r.json()) as { choices?: Array<{ message?: { content?: string } }> };
+  const parsed = JSON.parse(j.choices?.[0]?.message?.content || "{}") as Record<string, unknown>;
+  return {
+    is_trading_talk: !!parsed["is_trading_talk"],
+    topic: String(parsed["topic"] ?? ""),
+    transcript,
+    signal: normalizeSignal(parsed["signal"]),
+  };
 }
 
 export const analyzeChunk = createServerFn({ method: "POST" })
@@ -170,7 +241,7 @@ export const analyzeChunk = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data }): Promise<Analysis> => {
-    if (!process.env["LOVABLE_API_KEY"]) {
+    if (!API_KEY) {
       if (process.env["OPENCODE_VISION"] !== "0" && Date.now() - lastOpencodeAttempt > 60_000) {
         lastOpencodeAttempt = Date.now();
         try {
@@ -181,70 +252,37 @@ export const analyzeChunk = createServerFn({ method: "POST" })
       }
       return await analyzeWithOllama(data.imageDataUrl, data.extraImages ?? [], (data.transcript ?? "").trim(), data.context);
     }
-    const { transcribeAudio, generateResponse } = await import("@lovable.dev/ai-gateway");
     // Reuse speech already transcribed by the cheap path — never pay for it twice.
     let transcript = (data.transcript ?? "").trim();
     if (!transcript && data.audioBase64) {
       const bytes = Uint8Array.from(atob(data.audioBase64), (c) => c.charCodeAt(0));
       if (bytes.length > 2000) {
-        const ext = data.audioType.includes("mp4") ? "mp4" : "webm";
-        const file = new File([bytes], `chunk.${ext}`, { type: data.audioType || "audio/webm" });
-        const t = await transcribeAudio({
-          model: "openai/gpt-transcribe",
-          file,
-          language: "en",
-          prompt: "Gold trading live stream. XAUUSD, buy, sell, entry, stop loss, take profit, TP1, TP2, pips.",
-        });
-        transcript = ((t as { text?: string }).text ?? "").trim();
+        transcript = await transcribe(
+          bytes,
+          data.audioType,
+          "Gold trading live stream. XAUUSD, buy, sell, entry, stop loss, take profit, TP1, TP2, pips.",
+        );
       }
     }
     if (!transcript && !data.imageDataUrl) {
       return { is_trading_talk: false, topic: "silence", transcript: "", signal: null };
     }
-
-    const content: Array<
-      { type: "input_text"; text: string } | { type: "input_image"; image_url: string; detail: "high" }
-    > = [
-      {
-        type: "input_text",
-        text: `Previous context:\n${data.context || "(none)"}\n\nCURRENT segment transcript:\n${transcript || "(no speech)"}`,
-      },
-    ];
-    if (data.imageDataUrl) content.push({ type: "input_image", image_url: data.imageDataUrl, detail: "high" });
-    for (const extra of data.extraImages ?? []) content.push({ type: "input_image", image_url: extra, detail: "high" });
-
-    const res = await generateResponse({
-      model: "openai/gpt-6-astra",
-      instructions: SYSTEM,
-      input: [{ role: "user", content }],
-      reasoning: { effort: "low" },
-      text: { format: { type: "json_schema", name: "analysis", strict: true, schema: schema as unknown as Record<string, unknown> } },
-    });
-    let out = "";
-    for (const item of (res as { output?: Array<{ type: string; content?: Array<{ type: string; text?: string }> }> }).output ?? []) {
-      if (item.type === "message") for (const c of item.content ?? []) if (c.type === "output_text") out += c.text ?? "";
-    }
-    const parsed = JSON.parse(out || "{}");
-    return {
-      is_trading_talk: !!parsed.is_trading_talk,
-      topic: String(parsed.topic ?? ""),
-      transcript,
-      signal: normalizeSignal(parsed.signal),
-    };
+    return await analyzeWithApi(data.imageDataUrl, data.extraImages ?? [], transcript, data.context);
   });
 
-const GATEWAY = "https://connector-gateway.lovable.dev/telegram";
-function tgHeaders(a: string | undefined, b: string | undefined) {
-  if (!a || !b) throw new Error("Telegram is not configured");
-  return { Authorization: `Bearer ${a}`, "X-Connection-Api-Key": b, "Content-Type": "application/json" };
+/** Telegram Bot API. Create a bot with @BotFather and put its token in TELEGRAM_BOT_TOKEN. */
+function telegramUrl(method: string) {
+  const token = process.env["TELEGRAM_BOT_TOKEN"];
+  if (!token) throw new Error("Telegram is not configured");
+  return `https://api.telegram.org/bot${token}/${method}`;
 }
 
 export const sendTelegram = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ chatId: z.string().min(1).max(64), text: z.string().min(1).max(4000) }).parse(d))
   .handler(async ({ data }) => {
-    const r = await fetch(`${GATEWAY}/sendMessage`, {
+    const r = await fetch(telegramUrl("sendMessage"), {
       method: "POST",
-      headers: tgHeaders(process.env["LOVABLE_API_KEY"], process.env["TELEGRAM_API_KEY"]),
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: data.chatId, text: data.text }),
     });
     const body = await r.text();
@@ -253,7 +291,11 @@ export const sendTelegram = createServerFn({ method: "POST" })
   });
 
 export const detectTelegramChat = createServerFn({ method: "POST" }).handler(async () => {
-  const r = await fetch(`${GATEWAY}/getUpdates`, { method: "POST", headers: tgHeaders(process.env["LOVABLE_API_KEY"], process.env["TELEGRAM_API_KEY"]), body: "{}" });
+  const r = await fetch(telegramUrl("getUpdates"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
   const body = await r.text();
   if (!r.ok) throw new Error(`Telegram error [${r.status}]: ${body}`);
   const j = JSON.parse(body) as { result?: Array<{ message?: { chat?: { id: number; title?: string; first_name?: string } } }> };
@@ -298,16 +340,13 @@ export const transcribeChunk = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ audioBase64: z.string().max(8_000_000), audioType: z.string().max(100) }).parse(d))
   .handler(async ({ data }) => {
     // No key in local dev: stay silent instead of reporting a misleading credit error.
-    if (!process.env["LOVABLE_API_KEY"]) return { text: "" };
-    const { transcribeAudio } = await import("@lovable.dev/ai-gateway");
+    if (!API_KEY) return { text: "" };
     const bytes = Uint8Array.from(atob(data.audioBase64), (c) => c.charCodeAt(0));
     if (bytes.length < 2000) return { text: "" };
-    const ext = data.audioType.includes("mp4") ? "mp4" : "webm";
-    const t = await transcribeAudio({
-      model: "openai/gpt-transcribe",
-      file: new File([bytes], `chunk.${ext}`, { type: data.audioType || "audio/webm" }),
-      language: "en",
-      prompt: "Gold trading live stream. XAUUSD, buy, sell, entry, stop loss, take profit, TP1, TP2. Write prices as digits.",
-    });
-    return { text: ((t as { text?: string }).text ?? "").trim() };
+    const text = await transcribe(
+      bytes,
+      data.audioType,
+      "Gold trading live stream. XAUUSD, buy, sell, entry, stop loss, take profit, TP1, TP2. Write prices as digits.",
+    );
+    return { text };
   });

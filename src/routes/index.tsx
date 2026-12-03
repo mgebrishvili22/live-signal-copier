@@ -8,7 +8,6 @@ import { transcribeChunk, analyzeChunk, sendTelegram, detectTelegramChat, sendWe
 import { formatSignalText, isActionable, isDuplicateSignal, mergeSignals, parseSignalText, parseSignals, priceInRange, extractPrices, dominantPrice, looksLikeTradingTalk, mergeSighting, rowCount, type Analysis, type PendingSighting, type Signal } from "@/lib/signal-utils";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
-import { lovable } from "@/integrations/lovable/index";
 import { getUserId, loadCloudState, saveCloudSettings, saveCloudSources, saveCloudDestinations, saveCloudSignal, removeCloudSignal, type SavedSignal } from "@/lib/copier-store";
 
 export const Route = createFileRoute("/")({
@@ -175,7 +174,7 @@ function getAxisOcrWorker() {
           tessedit_char_whitelist: "0123456789.,",
           tessedit_pageseg_mode: "11",
           preserve_interword_spaces: "1",
-        });
+        } as unknown as Parameters<typeof w.setParameters>[0]);
         return w;
       })
       .catch((e) => {
@@ -1114,7 +1113,7 @@ function CloudAuth() {
       <Input type="password" required minLength={6} placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} className="h-8 w-40" />
       <Button size="sm" type="submit">{mode === "in" ? "Sign in" : "Create"}</Button>
       <Button size="sm" type="button" variant="ghost" onClick={() => setMode(mode === "in" ? "up" : "in")}>{mode === "in" ? "Create account" : "Have account?"}</Button>
-      <Button size="sm" type="button" variant="ghost" onClick={() => void lovable.auth.signInWithOAuth("google", { redirect_uri: window.location.origin })}>Google</Button>
+      <Button size="sm" type="button" variant="ghost" onClick={() => void supabase.auth.signInWithOAuth({ provider: "google", options: { redirectTo: window.location.origin } })}>Google</Button>
       <Button size="sm" type="button" variant="ghost" onClick={() => setOpen(false)}>✕</Button>
     </form>
   );

@@ -82,14 +82,18 @@ Copy `.env.example` to `.env`:
 SUPABASE_URL=
 SUPABASE_PUBLISHABLE_KEY=
 SUPABASE_SERVICE_ROLE_KEY=
-LOVABLE_API_KEY=
-TELEGRAM_API_KEY=
+OPENAI_API_KEY=
+OPENAI_API_BASE=https://api.openai.com/v1
+TRANSCRIBE_MODEL=whisper-1
+VISION_MODEL=gpt-4o-mini
+TELEGRAM_BOT_TOKEN=
 OLLAMA_HOST=http://localhost:11434
 OLLAMA_MODEL=llava:7b
 OPENCODE_VISION=1
 ```
 
-Everything except the Supabase keys is optional. Without an AI key the app falls back to a local Ollama model.
+Everything except the Supabase keys is optional. `OPENAI_API_KEY` can point at any OpenAI-compatible
+endpoint; without it the app falls back to a local Ollama model.
 
 ## Desktop build
 
